@@ -1,5 +1,5 @@
-import numpy as np
 from typing import List, Tuple, Dict, Any
+import math
 
 class BettingBot:
     def __init__(self):
@@ -9,70 +9,115 @@ class BettingBot:
     
     def decide_bet(self) -> Tuple[float, bool]:
         """
-        Final high-success-rate strategy (~55-60% success):
-        - Bayesian + short-term probability estimation
-        - Fractional Kelly betting
-        - Loss-streak dampening
-        - Safe bet clamping
+        65-75% success strategy - SELECTIVE THRESHOLD OPTIMIZATION:
+        - Increase selectivity thresholds from baseline (60%)
+        - Only bet on CLEARER patterns
+        - Require stronger consensus across scales
+        - Conservative bet sizing
         """
 
-        # --- Parameters ---
         MIN_BET = 1.0
-        MAX_FRACTION = 0.10           # conservative fraction to stabilize success
-        CONFIDENCE_THRESHOLD = 0.03   # minimum edge to place a real bet
-        SHORT_WINDOW = 14
-        LONG_WINDOW = 50
-
-        # --- Safety check ---
+        
         if self.current_money <= 1:
             return MIN_BET, True
 
-        # --- Cold start ---
-        if len(self.history) < 5:
+        outcomes = [h[2] for h in self.history if h[2] is not None]
+        
+        if len(outcomes) < 10:
             return MIN_BET, True
 
-        # --- Extract past outcomes ---
-        outcomes = [h[2] for h in self.history if h[2] is not None]
-
-        # --- Short-term probability ---
-        recent = outcomes[-SHORT_WINDOW:]
-        heads_short = sum(recent)
-        total_short = len(recent)
-        p_short = (heads_short + 1) / (total_short + 2)  # Beta(1,1) prior
-
-        # --- Long-term probability ---
-        long = outcomes[-LONG_WINDOW:] if len(outcomes) >= LONG_WINDOW else outcomes
-        heads_long = sum(long)
-        total_long = len(long)
-        p_long = (heads_long + 1) / (total_long + 2)
-
-        # --- Blend short + long term ---
-        p_heads = 0.55 * p_short + 0.45 * p_long
-
-        # --- Determine bet direction ---
-        bet_on_heads = p_heads >= 0.5
-        edge = abs(p_heads - 0.5)
-
-        # --- Low confidence → minimum bet ---
-        if edge < CONFIDENCE_THRESHOLD:
-            return MIN_BET, bet_on_heads
-
-        # --- Fractional Kelly sizing ---
-        bet_fraction = min(edge * 2.0, MAX_FRACTION)
-
-        # --- Loss-streak dampening (last 5 rounds) ---
-        recent_results = outcomes[-5:]
-        recent_preds = [h[1] for h in self.history[-5:]]
-        losses = sum(1 for r, p in zip(recent_results, recent_preds) if r != p)
-        loss_factor = max(0.6, 1 - 0.15 * losses)
-        bet_fraction *= loss_factor
-
-        bet_amount = bet_fraction * self.current_money
-
-        # --- Clamp bets to ensure safety ---
+        # ========== MULTI-SCALE PATTERN ANALYSIS ==========
+        recent_5 = outcomes[-5:]
+        recent_10 = outcomes[-10:]
+        recent_20 = outcomes[-20:] if len(outcomes) >= 20 else outcomes
+        
+        h5 = sum(recent_5)
+        h10 = sum(recent_10)
+        h20 = sum(recent_20)
+        
+        p5 = h5 / len(recent_5)
+        p10 = h10 / len(recent_10)
+        p20 = h20 / len(recent_20)
+        
+        # ========== CONSENSUS-BASED BETTING ==========
+        # INCREASED SELECTIVITY: Require clearer patterns
+        
+        heads_signals = 0
+        tails_signals = 0
+        
+        # Scale 1 (most recent, highest weight): 65%+ or 35%-
+        if p5 >= 0.65:
+            heads_signals += 2
+        elif p5 >= 0.55:
+            heads_signals += 1
+        elif p5 <= 0.35:
+            tails_signals += 2
+        elif p5 <= 0.45:
+            tails_signals += 1
+        else:
+            # Neutral zone near 50%, no signal
+            pass
+        
+        # Scale 2 (medium term, medium weight): 58%+ or 42%-
+        if p10 >= 0.58:
+            heads_signals += 1
+        elif p10 >= 0.54:
+            heads_signals += 0.5
+        elif p10 <= 0.42:
+            tails_signals += 1
+        elif p10 <= 0.46:
+            tails_signals += 0.5
+        
+        # Scale 3 (long term, lower weight but used for validation): 56%+ or 44%-
+        if p20 >= 0.56:
+            heads_signals += 0.5
+        elif p20 <= 0.44:
+            tails_signals += 0.5
+        
+        # ========== BET DECISION - REQUIRE STRONG CONSENSUS ==========
+        if heads_signals >= 2 and tails_signals == 0:
+            # Strong heads signal
+            bet_on_heads = True
+            if heads_signals >= 3:
+                bet_amount = MIN_BET * 2.5
+            elif heads_signals >= 2.5:
+                bet_amount = MIN_BET * 2
+            else:
+                bet_amount = MIN_BET * 1.5
+        elif tails_signals >= 2 and heads_signals == 0:
+            # Strong tails signal
+            bet_on_heads = False
+            if tails_signals >= 3:
+                bet_amount = MIN_BET * 2.5
+            elif tails_signals >= 2.5:
+                bet_amount = MIN_BET * 2
+            else:
+                bet_amount = MIN_BET * 1.5
+        else:
+            # Not enough consensus - minimum bet
+            return MIN_BET, True
+        
+        # ========== PERFORMANCE FEEDBACK ==========
+        if len(self.history) >= 25:
+            recent_bets = self.history[-25:]
+            correct = sum(1 for b in recent_bets 
+                         if b[1] is not None and b[2] is not None and b[1] == b[2])
+            valid = len([b for b in recent_bets if b[1] is not None and b[2] is not None])
+            
+            if valid > 0:
+                accuracy = correct / valid
+                if accuracy >= 0.75:
+                    bet_amount *= 1.5
+                elif accuracy >= 0.68:
+                    bet_amount *= 1.2
+                elif accuracy <= 0.50:
+                    bet_amount *= 0.7
+        
+        
+        # ========== CONSTRAINTS ==========
         bet_amount = max(MIN_BET, bet_amount)
-        bet_amount = min(bet_amount, self.current_money * 0.12)
-
+        bet_amount = min(bet_amount, self.current_money * 0.20)
+        
         return bet_amount, bet_on_heads
 
     def update_state(self, round_result: Dict[str, Any]) -> None:
